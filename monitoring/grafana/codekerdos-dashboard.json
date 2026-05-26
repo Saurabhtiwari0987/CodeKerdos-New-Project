@@ -1,0 +1,98 @@
+{
+  "id": null,
+  "title": "CodeKerdos — Platform Overview",
+  "tags": ["codekerdos", "microservices"],
+  "timezone": "Asia/Kolkata",
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Services Health",
+      "type": "stat",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 4 },
+      "targets": [{
+        "expr": "sum(up{job=~'api-gateway|auth-service|user-service|product-service|order-service|notification-service|recommendation-service'})",
+        "legendFormat": "Services Up"
+      }],
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "steps": [
+              { "value": 0, "color": "red" },
+              { "value": 5, "color": "yellow" },
+              { "value": 7, "color": "green" }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "HTTP Request Rate (req/s)",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "rate(http_requests_total{job='api-gateway'}[5m])", "legendFormat": "api-gateway" },
+        { "expr": "rate(http_requests_total{job='auth-service'}[5m])",    "legendFormat": "auth-service" },
+        { "expr": "rate(http_requests_total{job='product-service'}[5m])", "legendFormat": "product-service" },
+        { "expr": "rate(http_requests_total{job='order-service'}[5m])",   "legendFormat": "order-service" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Error Rate (5xx)",
+      "type": "timeseries",
+      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "targets": [{
+        "expr": "rate(http_requests_total{status=~'5..'}[5m])",
+        "legendFormat": "{{ job }} 5xx"
+      }],
+      "fieldConfig": {
+        "defaults": { "color": { "fixedColor": "red", "mode": "fixed" } }
+      }
+    },
+    {
+      "id": 4,
+      "title": "P95 Response Time (ms)",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
+      "targets": [{
+        "expr": "histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) * 1000",
+        "legendFormat": "{{ job }} P95"
+      }]
+    },
+    {
+      "id": 5,
+      "title": "CPU Usage per Service",
+      "type": "timeseries",
+      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
+      "targets": [{
+        "expr": "rate(process_cpu_seconds_total[5m]) * 100",
+        "legendFormat": "{{ job }} CPU%"
+      }]
+    },
+    {
+      "id": 6,
+      "title": "Memory Usage per Service",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 20, "w": 12, "h": 8 },
+      "targets": [{
+        "expr": "process_resident_memory_bytes / 1024 / 1024",
+        "legendFormat": "{{ job }} MB"
+      }]
+    },
+    {
+      "id": 7,
+      "title": "Kafka — Messages per Topic",
+      "type": "timeseries",
+      "gridPos": { "x": 12, "y": 20, "w": 12, "h": 8 },
+      "targets": [{
+        "expr": "rate(kafka_server_brokertopicmetrics_messagesin_total[5m])",
+        "legendFormat": "{{ topic }}"
+      }]
+    }
+  ],
+  "schemaVersion": 38
+}

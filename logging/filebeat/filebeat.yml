@@ -1,0 +1,67 @@
+filebeat.inputs:
+  # Docker container logs
+  - type: container
+    paths:
+      - /var/lib/docker/containers/*/*.log
+    processors:
+      - add_docker_metadata:
+          host: "unix:///var/run/docker.sock"
+      - decode_json_fields:
+          fields: ["message"]
+          target: ""
+          overwrite_keys: true
+
+  # System logs
+  - type: log
+    enabled: true
+    paths:
+      - /var/log/syslog
+      - /var/log/messages
+    fields:
+      service: system
+      project: codekerdos
+    fields_under_root: true
+
+  # Kubernetes pod logs (EKS)
+  - type: kubernetes
+    node: ${NODE_NAME}
+    hints.enabled: true
+    hints.default_config:
+      type: container
+      paths:
+        - /var/log/containers/*${data.kubernetes.container.id}.log
+
+processors:
+  - add_host_metadata:
+      when.not.contains.tags: forwarded
+  - add_cloud_metadata: ~
+  - add_kubernetes_metadata:
+      host: ${NODE_NAME}
+      matchers:
+        - logs_path:
+            logs_path: "/var/log/containers/"
+
+# Ship to Logstash
+output.logstash:
+  hosts: ["logstash:5044"]
+  loadbalance: true
+  compression_level: 3
+
+# Fallback: ship directly to Elasticsearch
+# output.elasticsearch:
+#   hosts: ["elasticsearch:9200"]
+#   index: "codekerdos-filebeat-%{+YYYY.MM.dd}"
+
+logging.level: warning
+logging.to_files: true
+logging.files:
+  path: /var/log/filebeat
+  name: filebeat
+  keepfiles: 7
+
+setup.kibana:
+  host: "kibana:5601"
+
+setup.dashboards.enabled: true
+setup.template.name: "codekerdos"
+setup.template.pattern: "codekerdos-*"

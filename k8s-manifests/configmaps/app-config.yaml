@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: codekerdos-config
+  namespace: codekerdos
+data:
+  NODE_ENV: "production"
+  # Service URLs (internal cluster DNS)
+  AUTH_SERVICE_URL: "http://auth-service:3001"
+  USER_SERVICE_URL: "http://user-service:3002"
+  PRODUCT_SERVICE_URL: "http://product-service:3003"
+  ORDER_SERVICE_URL: "http://order-service:3004"
+  NOTIFICATION_SERVICE_URL: "http://notification-service:3005"
+  RECOMMENDATION_SERVICE_URL: "http://recommendation-service:3006"
+  # Rate limiting
+  RATE_LIMIT_WINDOW_MS: "900000"
+  RATE_LIMIT_MAX: "100"
+  # Redis
+  REDIS_PORT: "6379"
+  REDIS_TTL_PRODUCT: "300"
+  REDIS_TTL_LIST: "60"
+  # Kafka
+  KAFKA_CLIENT_ID_GATEWAY: "api-gateway"
+  KAFKA_CLIENT_ID_AUTH: "auth-service"
+  KAFKA_CLIENT_ID_PRODUCT: "product-service"
+  KAFKA_CLIENT_ID_ORDER: "order-service"
+  KAFKA_CLIENT_ID_NOTIFICATION: "notification-service"
+  KAFKA_CLIENT_ID_RECOMMENDATION: "recommendation-service"
+  KAFKA_GROUP_NOTIFICATION: "notification-group"
+  KAFKA_GROUP_RECOMMENDATION: "recommendation-group"
+  # JWT
+  JWT_EXPIRES_IN: "7d"
+  JWT_REFRESH_EXPIRES_IN: "30d"
+  # Email
+  EMAIL_FROM: "noreply@codekerdos.dev"
+  # Ports
+  PORT_GATEWAY: "3000"
+  PORT_AUTH: "3001"
+  PORT_USER: "3002"
+  PORT_PRODUCT: "3003"
+  PORT_ORDER: "3004"
+  PORT_NOTIFICATION: "3005"
+  PORT_RECOMMENDATION: "3006"

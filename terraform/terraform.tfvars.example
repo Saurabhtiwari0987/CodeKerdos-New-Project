@@ -1,0 +1,15 @@
+aws_region            = "ap-south-1"
+project               = "codekerdos"
+environment           = "prod"
+vpc_cidr              = "10.0.0.0/16"
+availability_zones    = ["ap-south-1a", "ap-south-1b"]
+
+# Sensitive — use TF_VAR_ env vars in CI/CD, never commit real values
+db_master_password    = "CHANGE_ME_strong_password_123!"
+docdb_master_password = "CHANGE_ME_mongo_password_123!"
+
+eks_cluster_version    = "1.28"
+eks_node_instance_type = "t3.medium"
+eks_node_min_size      = 2
+eks_node_max_size      = 6
+eks_node_desired_size  = 3

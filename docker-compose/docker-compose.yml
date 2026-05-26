@@ -1,0 +1,499 @@
+version: '3.9'
+
+# ─────────────────────────────────────────────────────────────────
+# NETWORKS
+# ─────────────────────────────────────────────────────────────────
+networks:
+  platform-net:
+    driver: bridge
+
+# ─────────────────────────────────────────────────────────────────
+# VOLUMES
+# ─────────────────────────────────────────────────────────────────
+volumes:
+  postgres_auth_data:
+  postgres_user_data:
+  postgres_order_data:
+  mongo_product_data:
+  mongo_recommendation_data:
+  redis_data:
+  zookeeper_data:
+  kafka_data:
+  elasticsearch_data:
+
+# ─────────────────────────────────────────────────────────────────
+# SERVICES
+# ─────────────────────────────────────────────────────────────────
+services:
+
+  # ── PostgreSQL — Auth DB ───────────────────────────────────────
+  postgres-auth:
+    image: postgres:16-alpine
+    container_name: postgres-auth
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB:       auth_db
+      POSTGRES_USER:     postgres
+      POSTGRES_PASSWORD: postgres123
+    volumes:
+      - postgres_auth_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks: [platform-net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d auth_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── PostgreSQL — User DB ───────────────────────────────────────
+  postgres-user:
+    image: postgres:16-alpine
+    container_name: postgres-user
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB:       user_db
+      POSTGRES_USER:     postgres
+      POSTGRES_PASSWORD: postgres123
+    volumes:
+      - postgres_user_data:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
+    networks: [platform-net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d user_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── PostgreSQL — Order DB ──────────────────────────────────────
+  postgres-order:
+    image: postgres:16-alpine
+    container_name: postgres-order
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB:       order_db
+      POSTGRES_USER:     postgres
+      POSTGRES_PASSWORD: postgres123
+    volumes:
+      - postgres_order_data:/var/lib/postgresql/data
+    ports:
+      - "5434:5432"
+    networks: [platform-net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d order_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── MongoDB — Product + Recommendation ────────────────────────
+  mongodb:
+    image: mongo:7-jammy
+    container_name: mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: mongo
+      MONGO_INITDB_ROOT_PASSWORD: mongo123
+    volumes:
+      - mongo_product_data:/data/db
+    ports:
+      - "27017:27017"
+    networks: [platform-net]
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis ──────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --requirepass redis123
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks: [platform-net]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "redis123", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Zookeeper ─────────────────────────────────────────────────
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.3
+    container_name: zookeeper
+    restart: unless-stopped
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME:   2000
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+    networks: [platform-net]
+    healthcheck:
+      test: ["CMD-SHELL", "echo ruok | nc localhost 2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Kafka ─────────────────────────────────────────────────────
+  kafka:
+    image: confluentinc/cp-kafka:7.5.3
+    container_name: kafka
+    restart: unless-stopped
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKER_ID:                        1
+      KAFKA_ZOOKEEPER_CONNECT:                zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS:             PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP:   PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME:       PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE:        "true"
+      KAFKA_LOG_RETENTION_HOURS:              168
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    ports:
+      - "29092:29092"
+    networks: [platform-net]
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+
+  # ── Kafka UI (optional dev tool) ──────────────────────────────
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME:            local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_ZOOKEEPER:       zookeeper:2181
+    ports:
+      - "8080:8080"
+    networks: [platform-net]
+
+  # ── API Gateway ───────────────────────────────────────────────
+  api-gateway:
+    build:
+      context: ../api-gateway
+      dockerfile: Dockerfile
+    container_name: api-gateway
+    restart: unless-stopped
+    environment:
+      PORT:                    3000
+      JWT_SECRET:              codekerdos_super_secret_jwt_key_change_in_prod
+      AUTH_SERVICE_URL:        http://auth-service:3001
+      USER_SERVICE_URL:        http://user-service:3002
+      PRODUCT_SERVICE_URL:     http://product-service:3003
+      ORDER_SERVICE_URL:       http://order-service:3004
+      NOTIFICATION_SERVICE_URL: http://notification-service:3005
+      RECOMMENDATION_SERVICE_URL: http://recommendation-service:3006
+      RATE_LIMIT_WINDOW_MS:    900000
+      RATE_LIMIT_MAX:          200
+      NODE_ENV:                production
+    ports:
+      - "3000:3000"
+    networks: [platform-net]
+    depends_on:
+      - auth-service
+      - user-service
+      - product-service
+      - order-service
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── Auth Service ──────────────────────────────────────────────
+  auth-service:
+    build:
+      context: ../auth-service
+      dockerfile: Dockerfile
+    container_name: auth-service
+    restart: unless-stopped
+    environment:
+      PORT:                 3001
+      NODE_ENV:             production
+      JWT_SECRET:           codekerdos_super_secret_jwt_key_change_in_prod
+      JWT_EXPIRES_IN:       7d
+      JWT_REFRESH_EXPIRES_IN: 30d
+      DB_HOST:              postgres-auth
+      DB_PORT:              5432
+      DB_NAME:              auth_db
+      DB_USER:              postgres
+      DB_PASSWORD:          postgres123
+      KAFKA_BROKERS:        kafka:9092
+      KAFKA_CLIENT_ID:      auth-service
+    ports:
+      - "3001:3001"
+    networks: [platform-net]
+    depends_on:
+      postgres-auth:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/api/auth/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── User Service ──────────────────────────────────────────────
+  user-service:
+    build:
+      context: ../user-service
+      dockerfile: Dockerfile
+    container_name: user-service
+    restart: unless-stopped
+    environment:
+      PORT:        3002
+      NODE_ENV:    production
+      DB_HOST:     postgres-user
+      DB_PORT:     5432
+      DB_NAME:     user_db
+      DB_USER:     postgres
+      DB_PASSWORD: postgres123
+    ports:
+      - "3002:3002"
+    networks: [platform-net]
+    depends_on:
+      postgres-user:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3002/api/users/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── Product Service ───────────────────────────────────────────
+  product-service:
+    build:
+      context: ../product-service
+      dockerfile: Dockerfile
+    container_name: product-service
+    restart: unless-stopped
+    environment:
+      PORT:           3003
+      NODE_ENV:       production
+      MONGO_URI:      mongodb://mongo:mongo123@mongodb:27017/product_db?authSource=admin
+      REDIS_HOST:     redis
+      REDIS_PORT:     6379
+      REDIS_PASSWORD: redis123
+      REDIS_TTL_PRODUCT: 300
+      REDIS_TTL_LIST:    60
+      KAFKA_BROKERS:  kafka:9092
+      KAFKA_CLIENT_ID: product-service
+    ports:
+      - "3003:3003"
+    networks: [platform-net]
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3003/api/products/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── Order Service ─────────────────────────────────────────────
+  order-service:
+    build:
+      context: ../order-service
+      dockerfile: Dockerfile
+    container_name: order-service
+    restart: unless-stopped
+    environment:
+      PORT:                3004
+      NODE_ENV:            production
+      DB_HOST:             postgres-order
+      DB_PORT:             5432
+      DB_NAME:             order_db
+      DB_USER:             postgres
+      DB_PASSWORD:         postgres123
+      KAFKA_BROKERS:       kafka:9092
+      KAFKA_CLIENT_ID:     order-service
+      PRODUCT_SERVICE_URL: http://product-service:3003
+      USER_SERVICE_URL:    http://user-service:3002
+    ports:
+      - "3004:3004"
+    networks: [platform-net]
+    depends_on:
+      postgres-order:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3004/api/orders/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── Notification Service ──────────────────────────────────────
+  notification-service:
+    build:
+      context: ../notification-service
+      dockerfile: Dockerfile
+    container_name: notification-service
+    restart: unless-stopped
+    environment:
+      PORT:            3005
+      NODE_ENV:        production
+      KAFKA_BROKERS:   kafka:9092
+      KAFKA_CLIENT_ID: notification-service
+      KAFKA_GROUP_ID:  notification-group
+      EMAIL_FROM:      noreply@codekerdos.dev
+    ports:
+      - "3005:3005"
+    networks: [platform-net]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3005/api/notifications/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── Recommendation Service ────────────────────────────────────
+  recommendation-service:
+    build:
+      context: ../recommendation-service
+      dockerfile: Dockerfile
+    container_name: recommendation-service
+    restart: unless-stopped
+    environment:
+      PORT:                3006
+      NODE_ENV:            production
+      MONGO_URI:           mongodb://mongo:mongo123@mongodb:27017/recommendation_db?authSource=admin
+      KAFKA_BROKERS:       kafka:9092
+      KAFKA_CLIENT_ID:     recommendation-service
+      KAFKA_GROUP_ID:      recommendation-group
+      PRODUCT_SERVICE_URL: http://product-service:3003
+    ports:
+      - "3006:3006"
+    networks: [platform-net]
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3006/api/recommendations/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── Frontend ──────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    networks: [platform-net]
+    depends_on:
+      - api-gateway
+
+  # ── Prometheus ────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.48.1
+    container_name: prometheus
+    restart: unless-stopped
+    volumes:
+      - ../monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.retention.time=7d'
+      - '--web.enable-lifecycle'
+    ports:
+      - "9090:9090"
+    networks: [platform-net]
+
+  # ── Grafana ───────────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:10.2.3
+    container_name: grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER:     admin
+      GF_SECURITY_ADMIN_PASSWORD: admin123
+      GF_USERS_ALLOW_SIGN_UP:     "false"
+    volumes:
+      - ../monitoring/grafana-provisioning:/etc/grafana/provisioning
+    ports:
+      - "3030:3000"
+    networks: [platform-net]
+    depends_on:
+      - prometheus
+
+  # ── Elasticsearch ─────────────────────────────────────────────
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.3
+    container_name: elasticsearch
+    restart: unless-stopped
+    environment:
+      discovery.type:               single-node
+      ES_JAVA_OPTS:                 "-Xms512m -Xmx512m"
+      xpack.security.enabled:       "false"
+      xpack.security.http.ssl.enabled: "false"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+    networks: [platform-net]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -q '\"status\":\"green\\|yellow\"'"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+
+  # ── Logstash ──────────────────────────────────────────────────
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.11.3
+    container_name: logstash
+    restart: unless-stopped
+    volumes:
+      - ../logging/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+    environment:
+      LS_JAVA_OPTS: "-Xmx256m -Xms256m"
+    ports:
+      - "5044:5044"
+      - "5000:5000/tcp"
+      - "5000:5000/udp"
+      - "9600:9600"
+    networks: [platform-net]
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+  # ── Kibana ────────────────────────────────────────────────────
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.11.3
+    container_name: kibana
+    restart: unless-stopped
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+    ports:
+      - "5601:5601"
+    networks: [platform-net]
+    depends_on:
+      elasticsearch:
+        condition: service_healthy

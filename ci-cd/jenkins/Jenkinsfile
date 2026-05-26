@@ -1,0 +1,201 @@
+pipeline {
+    agent any
+
+    environment {
+        DOCKERHUB_CREDS  = credentials('dockerhub-credentials')
+        AWS_CREDS        = credentials('aws-credentials')
+        DOCKERHUB_USER   = "${DOCKERHUB_CREDS_USR}"
+        AWS_REGION       = 'ap-south-1'
+        EKS_CLUSTER      = 'codekerdos-cluster'
+        IMAGE_TAG        = "${BUILD_NUMBER}-${GIT_COMMIT.take(8)}"
+        SERVICES         = 'api-gateway auth-service user-service product-service order-service notification-service recommendation-service frontend'
+    }
+
+    options {
+        timestamps()
+        timeout(time: 60, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+        disableConcurrentBuilds()
+    }
+
+    stages {
+
+        // ── Stage 1: Checkout ──────────────────────────────────────
+        stage('Checkout') {
+            steps {
+                cleanWs()
+                checkout scm
+                script {
+                    currentBuild.displayName = "#${BUILD_NUMBER} — ${GIT_COMMIT.take(8)}"
+                    echo "Branch: ${GIT_BRANCH}"
+                    echo "Commit: ${GIT_COMMIT}"
+                }
+            }
+        }
+
+        // ── Stage 2: Install & Lint ───────────────────────────────
+        stage('Install & Lint') {
+            parallel {
+                stage('api-gateway')            { steps { sh 'cd api-gateway && npm ci && npm run lint --if-present' } }
+                stage('auth-service')           { steps { sh 'cd auth-service && npm ci && npm run lint --if-present' } }
+                stage('user-service')           { steps { sh 'cd user-service && npm ci && npm run lint --if-present' } }
+                stage('product-service')        { steps { sh 'cd product-service && npm ci && npm run lint --if-present' } }
+                stage('order-service')          { steps { sh 'cd order-service && npm ci && npm run lint --if-present' } }
+                stage('notification-service')   { steps { sh 'cd notification-service && npm ci && npm run lint --if-present' } }
+                stage('recommendation-service') { steps { sh 'cd recommendation-service && npm ci && npm run lint --if-present' } }
+            }
+        }
+
+        // ── Stage 3: Unit Tests ───────────────────────────────────
+        stage('Unit Tests') {
+            parallel {
+                stage('Test auth')    { steps { sh 'cd auth-service && npm test --if-present' } }
+                stage('Test product') { steps { sh 'cd product-service && npm test --if-present' } }
+                stage('Test order')   { steps { sh 'cd order-service && npm test --if-present' } }
+            }
+            post {
+                always {
+                    junit allowEmptyResults: true, testResults: '**/test-results/*.xml'
+                }
+            }
+        }
+
+        // ── Stage 4: Security Scan ────────────────────────────────
+        stage('Security Scan') {
+            steps {
+                sh '''
+                    for svc in $SERVICES; do
+                        echo "=== npm audit: $svc ==="
+                        cd $svc
+                        npm audit --audit-level=high --if-present || echo "WARNING: audit issues in $svc"
+                        cd ..
+                    done
+                '''
+            }
+        }
+
+        // ── Stage 5: Docker Build ─────────────────────────────────
+        stage('Docker Build') {
+            steps {
+                script {
+                    def buildJobs = [:]
+                    env.SERVICES.split(' ').each { svc ->
+                        def service = svc
+                        buildJobs[service] = {
+                            sh """
+                                docker build \
+                                    --platform linux/amd64 \
+                                    -t ${DOCKERHUB_USER}/codekerdos-${service}:${IMAGE_TAG} \
+                                    -t ${DOCKERHUB_USER}/codekerdos-${service}:latest \
+                                    --label "build=${BUILD_NUMBER}" \
+                                    --label "commit=${GIT_COMMIT}" \
+                                    ./${service}/
+                            """
+                        }
+                    }
+                    parallel buildJobs
+                }
+            }
+        }
+
+        // ── Stage 6: Push to DockerHub ────────────────────────────
+        stage('Push to DockerHub') {
+            when {
+                branch 'main'
+            }
+            steps {
+                script {
+                    sh "echo ${DOCKERHUB_CREDS_PSW} | docker login -u ${DOCKERHUB_USER} --password-stdin"
+                    env.SERVICES.split(' ').each { svc ->
+                        sh """
+                            docker push ${DOCKERHUB_USER}/codekerdos-${svc}:${IMAGE_TAG}
+                            docker push ${DOCKERHUB_USER}/codekerdos-${svc}:latest
+                        """
+                    }
+                }
+            }
+            post {
+                always {
+                    sh 'docker logout'
+                }
+            }
+        }
+
+        // ── Stage 7: Deploy to EKS ────────────────────────────────
+        stage('Deploy to EKS') {
+            when {
+                branch 'main'
+            }
+            steps {
+                withAWS(credentials: 'aws-credentials', region: "${AWS_REGION}") {
+                    sh """
+                        aws eks update-kubeconfig \
+                            --region ${AWS_REGION} \
+                            --name ${EKS_CLUSTER}
+
+                        kubectl apply -f k8s-manifests/namespaces/
+                        kubectl apply -f k8s-manifests/configmaps/
+                        kubectl apply -f k8s-manifests/deployments/
+                        kubectl apply -f k8s-manifests/services/
+                        kubectl apply -f k8s-manifests/ingress/
+                        kubectl apply -f k8s-manifests/hpa/
+                    """
+
+                    script {
+                        env.SERVICES.split(' ').each { svc ->
+                            sh """
+                                kubectl set image deployment/${svc} \
+                                    ${svc}=${DOCKERHUB_USER}/codekerdos-${svc}:${IMAGE_TAG} \
+                                    -n codekerdos
+                                kubectl rollout status deployment/${svc} \
+                                    -n codekerdos --timeout=300s
+                            """
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Stage 8: Smoke Test ───────────────────────────────────
+        stage('Smoke Test') {
+            when {
+                branch 'main'
+            }
+            steps {
+                withAWS(credentials: 'aws-credentials', region: "${AWS_REGION}") {
+                    sh '''
+                        sleep 20
+                        ALB=$(kubectl get ingress codekerdos-ingress -n codekerdos \
+                            -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+
+                        ENDPOINTS="/api/health /api/auth/health /api/products/health /api/orders/health"
+                        for ep in $ENDPOINTS; do
+                            STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://$ALB$ep)
+                            if [ "$STATUS" = "200" ]; then
+                                echo "✅ $ep — $STATUS"
+                            else
+                                echo "❌ $ep — $STATUS"
+                                exit 1
+                            fi
+                        done
+                    '''
+                }
+            }
+        }
+    }
+
+    // ── Post Actions ───────────────────────────────────────────────
+    post {
+        success {
+            echo "✅ Pipeline SUCCESS — Build #${BUILD_NUMBER}"
+        }
+        failure {
+            echo "❌ Pipeline FAILED — Build #${BUILD_NUMBER}"
+            // Add Slack notification here if needed
+        }
+        always {
+            cleanWs()
+            sh 'docker system prune -f --filter "until=24h" || true'
+        }
+    }
+}
